@@ -51,6 +51,8 @@
   "Exception Breakpoints cannot be removed from the breakpoint list": "异常断点无法从断点列表中移除",
   "Expand": "展开",
   "Failed to edit debug.json": "编辑 debug.json 失败",
+  "Failed to generate debug config": "生成调试配置失败",
+  "Generate Debug Config": "生成调试配置",
   "Find a debug task, or debug a command": "查找调试任务，或调试命令",
   "Frames": "堆栈帧",
   "Go To Memory": "转到内存",

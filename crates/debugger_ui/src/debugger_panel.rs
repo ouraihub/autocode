@@ -45,6 +45,7 @@ use workspace::item::SaveOptions;
 use workspace::{
     Item, Pane, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    notifications::DetachAndPromptErr,
 };
 use autocode_actions::debug_panel::ToggleFocus;
 
@@ -1247,6 +1248,143 @@ impl DebugPanel {
             .unwrap_or_else(|err| Task::ready(Err(err)))
     }
 
+    /// Writes multiple scenarios into `.autocode/debug.json` in a single editor
+    /// transaction instead of opening and saving once per scenario.
+    pub(crate) fn save_scenarios(
+        &self,
+        scenarios: Vec<DebugScenario>,
+        worktree_id: WorktreeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        if scenarios.is_empty() {
+            return Task::ready(Ok(()));
+        }
+        let this = cx.weak_entity();
+        let project = self.project.clone();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                let Some(mut path) = workspace.absolute_path_of_worktree(worktree_id, cx) else {
+                    return Task::ready(Err(anyhow!("Couldn't get worktree path")));
+                };
+
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let fs =
+                        workspace.read_with(cx, |workspace, _| workspace.app_state().fs.clone())?;
+
+                    path.push(paths::local_settings_folder_name());
+                    if !fs.is_dir(path.as_path()).await {
+                        fs.create_dir(path.as_path()).await?;
+                    }
+                    path.pop();
+
+                    path.push(paths::local_debug_file_relative_path().as_std_path());
+                    let file_path = path.as_path();
+
+                    if !fs.is_file(file_path).await {
+                        fs.create_file(file_path, Default::default()).await?;
+                        fs.write(
+                            file_path,
+                            settings::initial_local_debug_tasks_content()
+                                .to_string()
+                                .as_bytes(),
+                        )
+                        .await?;
+                    }
+                    let project_path = workspace.update(cx, |workspace, cx| {
+                        workspace
+                            .project()
+                            .read(cx)
+                            .project_path_for_absolute_path(file_path, cx)
+                            .context(
+                                "Couldn't get project path for .autocode/debug.json in active worktree",
+                            )
+                    })??;
+
+                    let editor = this
+                        .update_in(cx, |this, window, cx| {
+                            this.workspace.update(cx, |workspace, cx| {
+                                workspace.open_path(project_path, None, true, window, cx)
+                            })
+                        })??
+                        .await?;
+                    let editor = cx
+                        .update(|_, cx| editor.act_as::<Editor>(cx))?
+                        .context("expected editor")?;
+
+                    for scenario in &scenarios {
+                        let serialized = serde_json_lenient::to_string_pretty(
+                            &serde_json::to_value(scenario)?,
+                        )?
+                        .lines()
+                        .map(|l| format!("  {l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+
+                        editor.update_in(cx, |editor, window, cx| {
+                            tasks_ui::insert_task_json_into_editor(
+                                editor, serialized, window, cx,
+                            )
+                        })??;
+                    }
+
+                    editor
+                        .update_in(cx, |editor, window, cx| {
+                            Ok::<_, anyhow::Error>(editor.save(SaveOptions::default(), project, window, cx))
+                        })??
+                        .await
+                })
+            })
+            .unwrap_or_else(|err| Task::ready(Err(err)))
+    }
+
+    /// Probes the active worktree and writes discovered scenarios to `debug.json`.
+    fn generate_debug_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let fs = project.fs().clone();
+
+        let Some(worktree) = project.visible_worktrees(cx).next() else {
+            return;
+        };
+        let worktree_id = worktree.read(cx).id();
+        let worktree_root = worktree.read(cx).abs_path().to_path_buf();
+
+        let dap_registry = DapRegistry::global(cx);
+        let scaffolders = dap_registry.scaffolders();
+        let locators = dap_registry.locators();
+        let available_adapters = dap_registry.enumerate_adapters();
+
+        if scaffolders.is_empty() {
+            return;
+        }
+
+        let context = dap::ScaffoldContext {
+            fs,
+            worktree_root,
+            active_file: None,
+            available_adapters,
+        };
+
+        cx.spawn_in(window, async move |this, cx| {
+            let scenarios =
+                cx.background_spawn(dap::scaffold_scenarios(scaffolders, locators, context))
+                    .await;
+            if scenarios.is_empty() {
+                return anyhow::Ok(());
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.save_scenarios(scenarios, worktree_id, window, cx)
+            })?
+            .await
+        })
+        .detach_and_prompt_err(
+            &t!("Failed to generate debug config"),
+            window,
+            cx,
+            |_, _, _| None,
+        );
+    }
+
     pub fn insert_task_into_editor(
         editor: &mut Editor,
         new_scenario: String,
@@ -1814,6 +1952,20 @@ impl Render for DebugPanel {
                                         cx,
                                     );
                                 }),
+                        )
+                        .child(
+                            Button::new(
+                                "generate-debug-config",
+                                t!("Generate Debug Config"),
+                            )
+                            .start_icon(
+                                Icon::new(IconName::Sparkle)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.generate_debug_config(window, cx);
+                            })),
                         )
                         .child(
                             Button::new("open-debugger-docs", t!("Debugger Docs"))

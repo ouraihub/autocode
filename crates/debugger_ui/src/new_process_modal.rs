@@ -1155,8 +1155,26 @@ impl DebugDelegate {
                 })
             })
         });
+        let dap_registry = cx.global::<DapRegistry>();
+        let scaffolders = dap_registry.scaffolders();
+        let locators = dap_registry.locators();
+        let valid_adapters: HashSet<_> = dap_registry.enumerate_adapters();
+        let available_adapters: Vec<_> = valid_adapters.iter().cloned().collect();
 
-        let valid_adapters: HashSet<_> = cx.global::<DapRegistry>().enumerate_adapters();
+        let scaffold_inputs = self.debug_panel.update(cx, |panel, cx| {
+            let project = panel.project().read(cx);
+            let fs = project.fs().clone();
+            let worktree_info: Option<(PathBuf, Option<PathBuf>)> =
+                task_contexts.worktree().and_then(|worktree_id| {
+                    let worktree = project.worktree_for_id(worktree_id, cx)?;
+                    let root = worktree.read(cx).abs_path().to_path_buf();
+                    let active_file = task_contexts
+                        .file(cx)
+                        .map(|file| root.join(file.path().as_ref()));
+                    Some((root, active_file))
+                });
+            (fs, worktree_info)
+        }).ok();
 
         cx.spawn(async move |this, cx| {
             let (recent, scenarios) = if let Some(task) = task {
@@ -1213,6 +1231,52 @@ impl DebugDelegate {
                             }),
                     )
                     .collect();
+            })
+            .ok();
+
+            let Some((fs, Some((worktree_root, active_file)))) = scaffold_inputs else {
+                return;
+            };
+            if scaffolders.is_empty() {
+                return;
+            }
+
+            let context = dap::ScaffoldContext {
+                fs,
+                worktree_root,
+                active_file,
+                available_adapters,
+            };
+            let scaffolded =
+                cx.background_spawn(dap::scaffold_scenarios(scaffolders, locators, context))
+                    .await;
+            if scaffolded.is_empty() {
+                return;
+            }
+
+            this.update(cx, |this, cx| {
+                let dap_registry = cx.global::<DapRegistry>();
+                let existing_labels: HashSet<_> = this
+                    .delegate
+                    .candidates
+                    .iter()
+                    .map(|(_, _, scenario, _)| scenario.label.clone())
+                    .collect();
+
+                let new_entries: Vec<_> = scaffolded
+                    .into_iter()
+                    .filter(|scenario| !existing_labels.contains(&scenario.label))
+                    .map(|scenario| {
+                        let (language_name, scenario) =
+                            Self::get_scenario_language(&languages, dap_registry, scenario);
+                        (None, language_name, scenario, None)
+                    })
+                    .collect();
+
+                if !new_entries.is_empty() {
+                    this.delegate.candidates.extend(new_entries);
+                    cx.notify();
+                }
             })
             .ok();
         })

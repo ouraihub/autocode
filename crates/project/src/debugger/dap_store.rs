@@ -2,6 +2,7 @@ use super::{
     breakpoint_store::BreakpointStore,
     dap_command::EvaluateCommand,
     locators,
+    scaffolders,
     session::{self, Session, SessionStateEvent},
 };
 use remote::Interactive;
@@ -123,6 +124,8 @@ impl DapStore {
             registry.add_locator(Arc::new(locators::go::GoLocator {}));
             registry.add_locator(Arc::new(locators::node::NodeLocator));
             registry.add_locator(Arc::new(locators::python::PythonLocator));
+            registry.add_scaffolder(Arc::new(scaffolders::cargo::CargoScaffolder));
+            registry.add_scaffolder(Arc::new(scaffolders::node::NodeScaffolder));
         });
         client.add_entity_request_handler(Self::handle_run_debug_locator);
         client.add_entity_request_handler(Self::handle_get_debug_adapter_binary);

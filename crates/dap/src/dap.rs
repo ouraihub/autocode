@@ -9,7 +9,10 @@ pub mod transport;
 use std::net::IpAddr;
 
 pub use dap_types::*;
-pub use registry::{DapLocator, DapRegistry};
+pub use registry::{
+    DapLocator, DapRegistry, DapScaffolder, MAX_SCAFFOLDED_SCENARIOS, ScaffoldContext,
+    ScenarioCandidate, scaffold_scenarios,
+};
 pub use task::DebugRequest;
 
 pub type ScopeId = u64;
